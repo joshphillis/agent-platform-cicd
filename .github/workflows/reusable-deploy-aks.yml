@@ -1,0 +1,126 @@
+name: Reusable — Deploy to AKS
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "Target environment: staging or production"
+        required: true
+        type: string
+      image_tag:
+        description: "Full image tag to deploy"
+        required: true
+        type: string
+      image_digest:
+        description: "Immutable image digest (preferred over tag)"
+        required: false
+        type: string
+        default: ""
+      terraform_dir:
+        description: "Path to Terraform configuration"
+        required: false
+        type: string
+        default: "terraform"
+      aks_cluster_name:
+        description: "AKS cluster name"
+        required: true
+        type: string
+      resource_group:
+        description: "Azure resource group containing the AKS cluster"
+        required: true
+        type: string
+    secrets:
+      AZURE_CLIENT_ID:
+        required: true
+      AZURE_CLIENT_SECRET:
+        required: true
+      AZURE_TENANT_ID:
+        required: true
+      AZURE_SUBSCRIPTION_ID:
+        required: true
+      TF_BACKEND_STORAGE_ACCOUNT:
+        required: true
+      TF_BACKEND_CONTAINER:
+        required: true
+
+jobs:
+  deploy:
+    name: Deploy to AKS (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: |
+            {
+              "clientId": "${{ secrets.AZURE_CLIENT_ID }}",
+              "clientSecret": "${{ secrets.AZURE_CLIENT_SECRET }}",
+              "tenantId": "${{ secrets.AZURE_TENANT_ID }}",
+              "subscriptionId": "${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+            }
+
+      - name: Get AKS credentials
+        run: |
+          az aks get-credentials \
+            --resource-group ${{ inputs.resource_group }} \
+            --name ${{ inputs.aks_cluster_name }} \
+            --overwrite-existing
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.7.0"
+
+      - name: Terraform Init
+        working-directory: ${{ inputs.terraform_dir }}
+        env:
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          terraform init \
+            -backend-config="storage_account_name=${{ secrets.TF_BACKEND_STORAGE_ACCOUNT }}" \
+            -backend-config="container_name=${{ secrets.TF_BACKEND_CONTAINER }}" \
+            -backend-config="key=${{ inputs.environment }}/terraform.tfstate"
+
+      - name: Terraform Plan
+        working-directory: ${{ inputs.terraform_dir }}
+        env:
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          IMAGE="${{ inputs.image_digest != '' && inputs.image_digest || inputs.image_tag }}"
+          terraform plan \
+            -var="image=${IMAGE}" \
+            -var="environment=${{ inputs.environment }}" \
+            -out=tfplan
+
+      - name: Terraform Apply
+        working-directory: ${{ inputs.terraform_dir }}
+        env:
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: terraform apply -auto-approve tfplan
+
+      - name: Verify deployment
+        run: |
+          kubectl rollout status deployment/agent-platform \
+            --namespace=${{ inputs.environment }} \
+            --timeout=5m
+
+      - name: Run smoke tests
+        run: |
+          SERVICE_URL=$(kubectl get svc agent-platform \
+            --namespace=${{ inputs.environment }} \
+            -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+          echo "Service IP: ${SERVICE_URL}"
+          bash scripts/smoke-test.sh "${SERVICE_URL}"

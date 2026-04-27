@@ -1,0 +1,103 @@
+name: Reusable — Deploy to EKS
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "Target environment: staging or production"
+        required: true
+        type: string
+      image_tag:
+        description: "Full image tag to deploy"
+        required: true
+        type: string
+      image_digest:
+        description: "Immutable image digest (preferred over tag)"
+        required: false
+        type: string
+        default: ""
+      terraform_dir:
+        description: "Path to Terraform configuration"
+        required: false
+        type: string
+        default: "terraform"
+      eks_cluster_name:
+        description: "EKS cluster name"
+        required: true
+        type: string
+      aws_region:
+        description: "AWS region"
+        required: false
+        type: string
+        default: "us-east-1"
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+      TF_BACKEND_BUCKET:
+        required: true
+
+jobs:
+  deploy:
+    name: Deploy to EKS (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --name ${{ inputs.eks_cluster_name }} \
+            --region ${{ inputs.aws_region }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.7.0"
+
+      - name: Terraform Init
+        working-directory: ${{ inputs.terraform_dir }}
+        run: |
+          terraform init \
+            -backend-config="bucket=${{ secrets.TF_BACKEND_BUCKET }}" \
+            -backend-config="key=${{ inputs.environment }}/terraform.tfstate" \
+            -backend-config="region=${{ inputs.aws_region }}"
+
+      - name: Terraform Plan
+        working-directory: ${{ inputs.terraform_dir }}
+        run: |
+          # Use digest if available (immutable), fall back to tag
+          IMAGE="${{ inputs.image_digest != '' && inputs.image_digest || inputs.image_tag }}"
+          terraform plan \
+            -var="image=${IMAGE}" \
+            -var="environment=${{ inputs.environment }}" \
+            -out=tfplan
+
+      - name: Terraform Apply
+        working-directory: ${{ inputs.terraform_dir }}
+        run: terraform apply -auto-approve tfplan
+
+      - name: Verify deployment
+        run: |
+          echo "Waiting for rollout..."
+          kubectl rollout status deployment/agent-platform \
+            --namespace=${{ inputs.environment }} \
+            --timeout=5m
+
+      - name: Run smoke tests
+        run: |
+          SERVICE_URL=$(kubectl get svc agent-platform \
+            --namespace=${{ inputs.environment }} \
+            -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          echo "Service URL: ${SERVICE_URL}"
+          bash scripts/smoke-test.sh "${SERVICE_URL}"

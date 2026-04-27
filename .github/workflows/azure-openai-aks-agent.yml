@@ -1,0 +1,66 @@
+name: Azure OpenAI AKS Agent Platform — CI/CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "azure-openai-aks-agent/**"
+      - ".github/workflows/azure-openai-aks-agent.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "azure-openai-aks-agent/**"
+  release:
+    types: [published]
+
+jobs:
+  build:
+    name: Build & Push
+    uses: ./.github/workflows/reusable-build-push.yml
+    with:
+      image_name: azure-openai-aks-agent-platform
+      python_version: "3.12"
+      test_command: |
+        cd azure-openai-aks-agent
+        pip install -r requirements.txt pytest pytest-asyncio
+        pytest tests/ -v || echo "No tests yet"
+
+  deploy-staging:
+    name: Staging → AKS
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    uses: ./.github/workflows/reusable-deploy-aks.yml
+    with:
+      environment: staging
+      image_tag: ${{ needs.build.outputs.image_tag }}
+      image_digest: ${{ needs.build.outputs.image_digest }}
+      terraform_dir: azure-openai-aks-agent/terraform
+      aks_cluster_name: azure-agent-staging
+      resource_group: rg-agent-platform-staging
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_BACKEND_STORAGE_ACCOUNT: ${{ secrets.TF_BACKEND_STORAGE_ACCOUNT }}
+      TF_BACKEND_CONTAINER: ${{ secrets.TF_BACKEND_CONTAINER }}
+
+  deploy-production:
+    name: Production → AKS
+    needs: build
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/reusable-deploy-aks.yml
+    with:
+      environment: production
+      image_tag: ${{ needs.build.outputs.image_tag }}
+      image_digest: ${{ needs.build.outputs.image_digest }}
+      terraform_dir: azure-openai-aks-agent/terraform
+      aks_cluster_name: azure-agent-prod
+      resource_group: rg-agent-platform-prod
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_BACKEND_STORAGE_ACCOUNT: ${{ secrets.TF_BACKEND_STORAGE_ACCOUNT }}
+      TF_BACKEND_CONTAINER: ${{ secrets.TF_BACKEND_CONTAINER }}

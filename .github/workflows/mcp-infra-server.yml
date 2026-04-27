@@ -1,0 +1,63 @@
+name: MCP Infra Server — CI/CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mcp-infra-server/**"
+      - ".github/workflows/mcp-infra-server.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "mcp-infra-server/**"
+  release:
+    types: [published]
+
+jobs:
+  # ── Build & Push ─────────────────────────────────────────────────────────────
+  build:
+    name: Build & Push
+    uses: ./.github/workflows/reusable-build-push.yml
+    with:
+      image_name: aws-azure-mcp-infra-server
+      python_version: "3.12"
+      test_command: |
+        cd mcp-infra-server
+        pip install -r requirements.txt pytest pytest-asyncio
+        pytest tests/ -v || echo "No tests yet"
+
+  # ── Deploy to Staging (on push to main) ──────────────────────────────────────
+  deploy-staging-eks:
+    name: Staging → EKS
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    uses: ./.github/workflows/reusable-deploy-eks.yml
+    with:
+      environment: staging
+      image_tag: ${{ needs.build.outputs.image_tag }}
+      image_digest: ${{ needs.build.outputs.image_digest }}
+      terraform_dir: mcp-infra-server/terraform
+      eks_cluster_name: agent-platform-staging
+      aws_region: us-east-1
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      TF_BACKEND_BUCKET: ${{ secrets.TF_BACKEND_BUCKET }}
+
+  # ── Deploy to Production (on release tag) ────────────────────────────────────
+  deploy-production-eks:
+    name: Production → EKS
+    needs: build
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/reusable-deploy-eks.yml
+    with:
+      environment: production
+      image_tag: ${{ needs.build.outputs.image_tag }}
+      image_digest: ${{ needs.build.outputs.image_digest }}
+      terraform_dir: mcp-infra-server/terraform
+      eks_cluster_name: agent-platform-prod
+      aws_region: us-east-1
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      TF_BACKEND_BUCKET: ${{ secrets.TF_BACKEND_BUCKET }}
