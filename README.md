@@ -235,7 +235,7 @@ act --secret-file .secrets
 
 | Repo | Description |
 |---|---|
-| [aws-azure-mcp-infra-server](https://github.com/joshphillis/aws-azure-mcp-infra-server) | MCP server for live AWS/Azure infra + agent memory |
+| [aws-azure-mcp-infra-server](https://github.com/joshphillis/aws-azure-mcp-infra-server) | MCP server for live AWS/Azure infra + agent memory + RAG tools |
 | [aws-azure-rag-pipeline](https://github.com/joshphillis/aws-azure-rag-pipeline) | RAG pipeline for infra docs and code |
 | [aws-bedrock-eks-agent-platform](https://github.com/joshphillis/aws-bedrock-eks-agent-platform) | AI agent platform on AWS Bedrock + EKS |
 | [azure-openai-aks-agent-platform](https://github.com/joshphillis/azure-openai-aks-agent-platform) | AI agent platform on Azure OpenAI + AKS |
