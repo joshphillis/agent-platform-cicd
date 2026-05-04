@@ -1,35 +1,100 @@
 # agent-platform-cicd
 
+![CI](https://img.shields.io/github/actions/workflow/status/joshphillis/agent-platform-cicd/reusable-build-push.yml?label=CI)
+![GHCR](https://img.shields.io/badge/Registry-GHCR-blue)
+![Terraform](https://img.shields.io/badge/Terraform-Cloud%20Infra-5C4EE5)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-EKS%20%7C%20AKS-326CE5)
+
 Centralized CI/CD pipeline for the AI agent platform ecosystem. Uses reusable GitHub Actions workflows to build, test, and deploy all platform services to EKS and AKS with staging → production promotion.
+
+---
+
+## Why This Exists
+
+Each repo in the AI agent platform ecosystem originally had its own CI/CD pipeline — duplicated YAML, inconsistent deployment logic, and drift between AWS and Azure environments.
+
+This repository solves that by providing:
+
+- **One unified CI/CD engine** for all agent platform services  
+- **Reusable workflows** for build, test, deploy  
+- **Consistent promotion flow** from staging → production  
+- **Cloud‑agnostic deployment** (EKS + AKS)  
+- **Terraform‑driven infrastructure updates**  
+- **GHCR‑based image versioning**  
+
+This ensures every service — MCP server, RAG pipeline, agent platforms — deploys the same way, with the same quality gates, using the same infrastructure patterns.
 
 ---
 
 ## Architecture
 
-```
-                        push to main
-                             │
-                             ▼
-                    ┌─────────────────┐
-                    │  Reusable:      │
-                    │  Build + Test   │
-                    │  Push to GHCR   │
-                    └────────┬────────┘
-                             │ image digest
-                             ▼
-                    ┌─────────────────┐
-                    │  Deploy:        │
-                    │  Staging        │
-                    │  (EKS or AKS)   │
-                    └────────┬────────┘
-                             │
-                    git tag v*│ (release)
-                             ▼
-                    ┌─────────────────┐
-                    │  Deploy:        │
-                    │  Production     │
-                    │  (EKS or AKS)   │
-                    └─────────────────┘
+### Full Ecosystem CI/CD Map (Mermaid)
+
+```mermaid
+flowchart TB
+
+    %% -------------------------
+    %% Source Repositories
+    %% -------------------------
+    subgraph Repos["AI Agent Platform Repositories"]
+        MCP["aws-azure-mcp-infra-server"]
+        RAG["aws-azure-rag-pipeline"]
+        BEDROCK["aws-bedrock-eks-agent-platform"]
+        AKS["azure-openai-aks-agent-platform"]
+    end
+
+    %% -------------------------
+    %% CI/CD Engine
+    %% -------------------------
+    subgraph CICD["agent-platform-cicd (Central CI/CD Engine)"]
+        BUILD["Reusable Build + Test + Push<br/>reusable-build-push.yml"]
+        DEPLOY_EKS["Deploy to EKS<br/>reusable-deploy-eks.yml"]
+        DEPLOY_AKS["Deploy to AKS<br/>reusable-deploy-aks.yml"]
+    end
+
+    %% -------------------------
+    %% Cloud Targets
+    %% -------------------------
+    subgraph AWS["AWS Cloud"]
+        EKS_STAGING["EKS Staging"]
+        EKS_PROD["EKS Production"]
+    end
+
+    subgraph AZURE["Azure Cloud"]
+        AKS_STAGING["AKS Staging"]
+        AKS_PROD["AKS Production"]
+    end
+
+    %% -------------------------
+    %% Flow: Repos → CI/CD
+    %% -------------------------
+    MCP -->|push to main| BUILD
+    RAG -->|push to main| BUILD
+    BEDROCK -->|push to main| BUILD
+    AKS -->|push to main| BUILD
+
+    %% -------------------------
+    %% Flow: Build → Deploy Staging
+    %% -------------------------
+    BUILD -->|image digest| DEPLOY_EKS
+    BUILD -->|image digest| DEPLOY_AKS
+
+    DEPLOY_EKS --> EKS_STAGING
+    DEPLOY_AKS --> AKS_STAGING
+
+    %% -------------------------
+    %% Release Promotion
+    %% -------------------------
+    MCP -->|git tag v*| BUILD
+    RAG -->|git tag v*| BUILD
+    BEDROCK -->|git tag v*| BUILD
+    AKS -->|git tag v*| BUILD
+
+    BUILD -->|release deploy| DEPLOY_EKS
+    BUILD -->|release deploy| DEPLOY_AKS
+
+    DEPLOY_EKS --> EKS_PROD
+    DEPLOY_AKS --> AKS_PROD
 ```
 
 ---
@@ -57,25 +122,50 @@ Centralized CI/CD pipeline for the AI agent platform ecosystem. Uses reusable Gi
 
 ## Deployment Flow
 
-### Staging
-Triggered automatically on every push to `main`:
+### Staging (automatic)
+Triggered on every push to `main`:
+
 ```
 push to main → build → test → push image → terraform apply (staging) → smoke test
 ```
 
-### Production
-Triggered by publishing a GitHub Release (semver tag):
+### Production (manual promotion)
+Triggered by publishing a GitHub Release:
+
 ```
 git tag v1.2.3 → push tag → create release → build → deploy (production) → smoke test
 ```
 
 ---
 
+## Terraform Backend Layout (Mermaid)
+
+```mermaid
+flowchart TB
+    subgraph AWS["AWS (EKS Deployments)"]
+        S3["S3 Bucket<br/>Terraform State"]
+        DDB["DynamoDB Table<br/>State Locking"]
+    end
+
+    subgraph Azure["Azure (AKS Deployments)"]
+        SA["Storage Account<br/>tfstate"]
+        BC["Blob Container<br/>terraform/"]
+    end
+
+    GH["GitHub Actions Runner"] -->|reads/writes state| S3
+    GH -->|reads/writes state| DDB
+    GH -->|reads/writes state| SA
+    GH -->|reads/writes state| BC
+```
+
+---
+
 ## Required Secrets
 
-Add these in **GitHub → Settings → Secrets and variables → Actions**:
+Add these in **GitHub → Settings → Secrets and variables → Actions**.
 
 ### AWS (EKS deployments)
+
 | Secret | Description |
 |---|---|
 | `AWS_ACCESS_KEY_ID` | AWS access key |
@@ -83,6 +173,7 @@ Add these in **GitHub → Settings → Secrets and variables → Actions**:
 | `TF_BACKEND_BUCKET` | S3 bucket for Terraform state |
 
 ### Azure (AKS deployments)
+
 | Secret | Description |
 |---|---|
 | `AZURE_CLIENT_ID` | Service principal client ID |
@@ -94,10 +185,48 @@ Add these in **GitHub → Settings → Secrets and variables → Actions**:
 
 ---
 
+## Running Workflows Locally with `act`
+
+You can simulate GitHub Actions locally using [`act`](https://github.com/nektos/act).
+
+### 1. Install act
+
+```bash
+brew install act
+```
+
+### 2. Run a workflow locally
+
+```bash
+act -W .github/workflows/mcp-infra-server.yml
+```
+
+### 3. Pass secrets via `.secrets` file
+
+Create `.secrets`:
+
+```
+AWS_ACCESS_KEY_ID=xxxx
+AWS_SECRET_ACCESS_KEY=xxxx
+```
+
+Then run:
+
+```bash
+act --secret-file .secrets
+```
+
+> Note: Terraform + Kubernetes steps will run in dry‑run mode unless you mount credentials and kubeconfigs.
+
+---
+
 ## Adding a New Service
 
 1. Copy an existing caller workflow (e.g. `mcp-infra-server.yml`)
-2. Update `image_name`, `terraform_dir`, and cluster names
+2. Update:
+   - `image_name`
+   - `terraform_dir`
+   - cluster names (EKS or AKS)
 3. Commit — the pipeline runs automatically on next push
 
 ---
